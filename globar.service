@@ -1,7 +1,6 @@
 [Unit]
 Description=Globar Light Bar Service
 Documentation=https://github.com/ramjac/globar
-After=network.target
 
 [Service]
 # Replace <your_username> with your user account. Ensure the user belongs to the halo-lp group:

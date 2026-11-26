@@ -72,7 +72,7 @@ func TestService_UpdateLightbar_Success(t *testing.T) {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 
-	// gpu=40 -> red=40, cpu=20 -> green=20, npu=50 -> blue=50 (sum=110 >= 45)
+	// gpu=40 -> red=40, cpu=20 -> green=20, npu=50 -> blue=50 (sum=110 >= 30)
 	if gotR != 40 || gotG != 20 || gotB != 50 {
 		t.Errorf("Expected RGB (40, 20, 50), got (%d, %d, %d)", gotR, gotG, gotB)
 	}
@@ -325,7 +325,7 @@ func TestService_UpdateLightbar_GpuTelemetryDegradation(t *testing.T) {
 
 	// Update when GPU/NPU telemetry is failing
 	// CPU=60, RAM=40, GPU/NPU fallback to 0
-	// sum = 0 + 60 + 0 = 60 >= 45 (no baseline addition) -> R=0, G=60, B=0
+	// sum = 0 + 60 + 0 = 60 >= 30 (no baseline addition) -> R=0, G=60, B=0
 	// avgUsage = (60 + 0 + 0)/3 = 20 -> load = (40 + 20)/2 = 30 -> brightness = 20 + (30*80)/100 = 44
 	err := service.updateLightbar()
 	if err != nil {

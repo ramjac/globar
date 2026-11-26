@@ -1,10 +1,10 @@
 # Globar
 
-Globar is a lightweight service and CLI tool designed to dynamically update the RGB LED lightbar on an AMD Halo Developer Box (Debian 13 / AMD Ryzen 395+) based on real-time system resource usage.
+Globar is a lightweight service and CLI tool designed to dynamically update the RGB LED lightbar on an AMD Halo Developer Box (Debian 13 / AMD Ryzen AI Max+ 395) based on real-time system resource usage.
 
 Version 1.0.0 was developed heavily with the help of AI running on the Halo dev box itself!
 
-### Features
+## Features
 - **Dynamic Color Mapping**:
   - **Red**: Intensity driven by GPU usage.
   - **Green**: Intensity driven by CPU usage.
@@ -79,6 +79,10 @@ sudo mv globar /usr/local/bin/
 
 Run `globar` with the desired mode or options:
 
+- **Status (default)**: With no flags, print a one-shot snapshot of CPU, GPU, NPU, RAM, and lightbar status, then exit:
+  ```bash
+  globar
+  ```
 - **Manual Control**: Set specific color intensities and brightness directly:
   ```bash
   globar -r 20 -g 90 -b 10 -brightness 90
@@ -95,7 +99,7 @@ Run `globar` with the desired mode or options:
   ```bash
   globar -w -interval 500ms
   ```
-- **Verbose Logging (`-v`)**: Enable detailed logs with service or watch mode:
+- **Verbose Logging (`-v`)**: Enable detailed logs in service mode (one log line per lightbar update):
   ```bash
   globar -s -v
   ```
@@ -128,7 +132,6 @@ For persistent operation on your AMD Halo box across reboots:
    [Unit]
    Description=Globar Light Bar Service
    Documentation=https://github.com/ramjac/globar
-   After=network.target
 
    [Service]
    User=<your_username>
@@ -155,6 +158,18 @@ For persistent operation on your AMD Halo box across reboots:
    systemctl status globar.service
    journalctl -u globar.service -f
    ```
+
+---
+
+## Future Work
+
+Planned efficiency improvements, focused on service mode:
+
+- **Log only on change (service mode)**: Verbose mode currently emits one log line per tick, even when the lightbar values did not change (~86,400 journald writes/day at the default 1s interval on an idle machine). Log only when the RGB or brightness value actually changes, so the log line means "something was written to the hardware".
+- **Throttle GPU/NPU polling**: The service spawns `amd-smi` once per tick. GPU/NPU utilization changes slowly, so poll at a lower cadence (e.g. every 3-5s) and reuse the last known values in between, per the approximate-accuracy design goal.
+- **Telemetry failure backoff**: If `amd-smi` fails repeatedly (e.g. ROCm missing or broken), stop retrying every tick and back off for a fixed period instead of spawning a failing process each cycle.
+- **CPU sampling lock**: In the rare CPU-counter-reset fallback, the monitor sleeps 100ms while holding its mutex; the sleep should be moved outside the lock.
+- **Trimmer /proc reads**: `/proc/stat` is read in full though only the first line is parsed; read just what is needed.
 
 ---
 

@@ -1,7 +1,7 @@
 # Project: Globar Lightbar Service
 
 ## Overview
-Stats Light Bar is a service designed to dynamically update the RGB LED lightbar on an AMD Halo Box based on real-time system resource usage.
+Globar is a service designed to dynamically update the RGB LED lightbar on an AMD Halo Box based on real-time system resource usage.
 
 ## Goals
 - **Dynamic Color Mapping (Mapping resource usage to lightbar intensity)**:
@@ -10,7 +10,7 @@ Stats Light Bar is a service designed to dynamically update the RGB LED lightbar
     - **Blue**: Intensity driven by NPU usage.
 - **Dynamic Brightness**:
     - **Brightness**: Set based on the overall system load.
-- **Service-Oriented**: The core logic will reside in a background service.
+- **Service-Oriented**: The core logic resides in a background service.
 
 ## Design Principles
 - **Resource Efficiency**: This application must use extremely minimal system resources.

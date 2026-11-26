@@ -14,7 +14,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Explicitly target Linux amd64 (Debian 13 / AMD Ryzen 395+ target architecture)
+# Explicitly target Linux amd64 (Debian 13 / AMD Ryzen AI Max+ 395 target architecture)
 env:
   GOOS: linux
   GOARCH: amd64
