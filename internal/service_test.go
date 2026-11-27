@@ -1,8 +1,11 @@
 package internal
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
+	"strings"
 	"testing"
 	"time"
 )
@@ -394,5 +397,55 @@ func TestService_SetInterval(t *testing.T) {
 	service.SetInterval(-1 * time.Second)
 	if service.interval != 250*time.Millisecond {
 		t.Errorf("Expected interval to remain 250ms when negative interval is passed, got %v", service.interval)
+	}
+}
+
+func TestService_UpdateLightbar_VerboseLogsOnlyOnChange(t *testing.T) {
+	// Capture the standard logger output; restore it afterwards.
+	orig := log.Writer()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(orig)
+
+	cpu, gpu, npu, ram := uint16(10), uint16(20), uint16(30), uint16(40)
+	mockMonitor := &MockMonitor{
+		GetCPUUsageFn:       func() (uint16, error) { return cpu, nil },
+		GetGpuAndNpuUsageFn: func() (uint16, uint16, error) { return gpu, npu, nil },
+		GetRAMUsageFn:       func() (uint16, error) { return ram, nil },
+	}
+	mockLightbar := &MockLightbar{
+		GetStatusFn:     func() (LightbarStatus, error) { return LightbarStatus{}, nil },
+		SetBrightnessFn: func(brightness uint8) error { return nil },
+		SetRGBFn:        func(r, g, b uint8) error { return nil },
+	}
+
+	svc := NewService(mockLightbar, mockMonitor, true)
+
+	// First tick writes to the lightbar, so a verbose log line is expected.
+	if err := svc.updateLightbar(); err != nil {
+		t.Fatalf("updateLightbar failed: %v", err)
+	}
+	if got := strings.Count(buf.String(), "\n"); got != 1 {
+		t.Fatalf("Expected 1 log line after initial update, got %d", got)
+	}
+	if !strings.Contains(buf.String(), "Updated Lightbar") {
+		t.Errorf("Expected log line to contain \"Updated Lightbar\", got %q", buf.String())
+	}
+
+	// No value change: no write to the lightbar, so no new log line.
+	if err := svc.updateLightbar(); err != nil {
+		t.Fatalf("updateLightbar failed: %v", err)
+	}
+	if got := strings.Count(buf.String(), "\n"); got != 1 {
+		t.Errorf("Expected still 1 log line after unchanged update, got %d", got)
+	}
+
+	// CPU change alters green and brightness: a new log line is expected.
+	cpu = 60
+	if err := svc.updateLightbar(); err != nil {
+		t.Fatalf("updateLightbar failed: %v", err)
+	}
+	if got := strings.Count(buf.String(), "\n"); got != 2 {
+		t.Errorf("Expected 2 log lines after CPU change, got %d", got)
 	}
 }

@@ -99,7 +99,7 @@ Run `globar` with the desired mode or options:
   ```bash
   globar -w -interval 500ms
   ```
-- **Verbose Logging (`-v`)**: Enable detailed logs in service mode (one log line per lightbar update):
+- **Verbose Logging (`-v`)**: Enable detailed logs in service mode (one log line each time the lightbar values actually change):
   ```bash
   globar -s -v
   ```
@@ -165,7 +165,6 @@ For persistent operation on your AMD Halo box across reboots:
 
 Planned efficiency improvements, focused on service mode:
 
-- **Log only on change (service mode)**: Verbose mode currently emits one log line per tick, even when the lightbar values did not change (~86,400 journald writes/day at the default 1s interval on an idle machine). Log only when the RGB or brightness value actually changes, so the log line means "something was written to the hardware".
 - **Throttle GPU/NPU polling**: The service spawns `amd-smi` once per tick. GPU/NPU utilization changes slowly, so poll at a lower cadence (e.g. every 3-5s) and reuse the last known values in between, per the approximate-accuracy design goal.
 - **Telemetry failure backoff**: If `amd-smi` fails repeatedly (e.g. ROCm missing or broken), stop retrying every tick and back off for a fixed period instead of spawning a failing process each cycle.
 - **CPU sampling lock**: In the rare CPU-counter-reset fallback, the monitor sleeps 100ms while holding its mutex; the sleep should be moved outside the lock.

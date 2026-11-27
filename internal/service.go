@@ -182,7 +182,7 @@ func (s *Service) updateLightbar() error {
 
 	s.hasLastApplied = true
 
-	if s.verbose {
+	if s.verbose && (rgbChanged || brightnessChanged) {
 		log.Printf("Updated Lightbar: Brightness=%d, R=%d, G=%d, B=%d (CPU:%d%%, GPU:%d%%, NPU:%d%%, RAM:%d%%)",
 			brightness, red, green, blue, cpu, gpu, npu, ram)
 	}
