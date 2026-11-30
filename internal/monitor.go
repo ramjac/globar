@@ -169,12 +169,15 @@ func getCPUStats() (cpuStats, error) {
 
 // calculateCPUDelta computes the CPU utilization percentage between two samples
 func calculateCPUDelta(s1, s2 cpuStats) uint16 {
-	totalDiff := s2.total - s1.total
-	if totalDiff == 0 {
+	if s2.total <= s1.total {
 		return 0
 	}
+	totalDiff := s2.total - s1.total
 
-	idleDiff := s2.idle - s1.idle
+	var idleDiff uint64
+	if s2.idle > s1.idle {
+		idleDiff = s2.idle - s1.idle
+	}
 	if idleDiff > totalDiff {
 		idleDiff = totalDiff
 	}
@@ -301,18 +304,37 @@ type Monitor struct {
 	lastCPU      cpuStats
 	hasLastCPU   bool
 	amdSmiRunner AmdSmiRunner
+	cpuStatsFn   func() (cpuStats, error)
+	sleepFn      func(time.Duration)
 }
 
 // NewMonitor creates a new Monitor instance and captures baseline CPU stats
 func NewMonitor() *Monitor {
 	m := &Monitor{
 		amdSmiRunner: defaultAmdSmiRunner,
+		cpuStatsFn:   getCPUStats,
+		sleepFn:      time.Sleep,
 	}
-	if stats, err := getCPUStats(); err == nil {
+	if stats, err := m.readCPUStats(); err == nil {
 		m.lastCPU = stats
 		m.hasLastCPU = true
 	}
 	return m
+}
+
+func (m *Monitor) readCPUStats() (cpuStats, error) {
+	if m.cpuStatsFn != nil {
+		return m.cpuStatsFn()
+	}
+	return getCPUStats()
+}
+
+func (m *Monitor) sleep(d time.Duration) {
+	if m.sleepFn != nil {
+		m.sleepFn(d)
+		return
+	}
+	time.Sleep(d)
 }
 
 // NewMonitorWithRunner creates a new Monitor instance with an injected AmdSmiRunner
@@ -331,30 +353,44 @@ func (m *Monitor) SetAmdSmiRunner(runner AmdSmiRunner) {
 
 // GetCPUUsage calculates the CPU usage percentage since the previous tick without sleeping
 func (m *Monitor) GetCPUUsage() (uint16, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	curr, err := getCPUStats()
+	curr, err := m.readCPUStats()
 	if err != nil {
 		return 0, err
 	}
 
-	if !m.hasLastCPU || curr.total <= m.lastCPU.total {
-		time.Sleep(100 * time.Millisecond)
-		next, err := getCPUStats()
-		if err != nil {
-			m.lastCPU = curr
-			m.hasLastCPU = true
-			return 0, err
-		}
-		usage := calculateCPUDelta(curr, next)
-		m.lastCPU = next
-		m.hasLastCPU = true
+	m.mu.Lock()
+	if m.hasLastCPU && curr.total > m.lastCPU.total {
+		usage := calculateCPUDelta(m.lastCPU, curr)
+		m.lastCPU = curr
+		m.mu.Unlock()
 		return usage, nil
 	}
+	prevHasLast := m.hasLastCPU
+	prevLast := m.lastCPU
+	m.mu.Unlock()
 
-	usage := calculateCPUDelta(m.lastCPU, curr)
-	m.lastCPU = curr
+	m.sleep(100 * time.Millisecond)
+
+	next, err := m.readCPUStats()
+	if err != nil {
+		m.mu.Lock()
+		if (m.hasLastCPU == prevHasLast && m.lastCPU == prevLast) || !m.hasLastCPU || curr.total > m.lastCPU.total {
+			m.lastCPU = curr
+			m.hasLastCPU = true
+		}
+		m.mu.Unlock()
+		return 0, err
+	}
+
+	usage := calculateCPUDelta(curr, next)
+
+	m.mu.Lock()
+	if (m.hasLastCPU == prevHasLast && m.lastCPU == prevLast) || !m.hasLastCPU || next.total > m.lastCPU.total {
+		m.lastCPU = next
+		m.hasLastCPU = true
+	}
+	m.mu.Unlock()
+
 	return usage, nil
 }
 

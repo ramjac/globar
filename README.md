@@ -166,7 +166,6 @@ For persistent operation on your AMD Halo box across reboots:
 Planned efficiency improvements, focused on service mode:
 
 - **Throttle GPU/NPU polling**: The service spawns `amd-smi` once per tick. GPU/NPU utilization changes slowly, so poll at a lower cadence (e.g. every 3-5s) and reuse the last known values in between, per the approximate-accuracy design goal.
-- **CPU sampling lock**: In the rare CPU-counter-reset fallback, the monitor sleeps 100ms while holding its mutex; the sleep should be moved outside the lock.
 - **Trimmer /proc reads**: `/proc/stat` is read in full though only the first line is parsed; read just what is needed.
 
 ---
