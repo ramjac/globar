@@ -7,29 +7,53 @@ import (
 	"time"
 )
 
+const (
+	// defaultTelemetryBackoff is how long the service waits after repeated
+	// GPU/NPU telemetry failures before spawning amd-smi again.
+	defaultTelemetryBackoff = 5 * time.Minute
+	// defaultTelemetryFailureThreshold is the number of consecutive GPU/NPU
+	// telemetry failures required before arming the backoff window.
+	defaultTelemetryFailureThreshold = 3
+)
+
 // Service handles the background monitoring and lightbar updates
 type Service struct {
-	lightbar         LightbarInterface
-	monitor          MonitorInterface
-	verbose          bool
-	interval         time.Duration
-	hasLastApplied   bool
-	lastBrightness   uint8
-	lastRed          uint8
-	lastGreen        uint8
-	lastBlue         uint8
-	lastUpdateErr    string
-	errRepeatCount   int
-	lastTelemetryErr string
+	lightbar                  LightbarInterface
+	monitor                   MonitorInterface
+	verbose                   bool
+	interval                  time.Duration
+	hasLastApplied            bool
+	lastBrightness            uint8
+	lastRed                   uint8
+	lastGreen                 uint8
+	lastBlue                  uint8
+	lastUpdateErr             string
+	errRepeatCount            int
+	lastTelemetryErr          string
+	telemetryFailures         int
+	telemetryFailureThreshold int
+	telemetryBackoff          time.Duration
+	telemetryBackoffUntil     time.Time
+	nowFn                     func() time.Time
 }
 
 // NewService creates a new Service instance
 func NewService(lightbar LightbarInterface, monitor MonitorInterface, verbose bool) *Service {
 	return &Service{
-		lightbar: lightbar,
-		monitor:  monitor,
-		verbose:  verbose,
+		lightbar:                  lightbar,
+		monitor:                   monitor,
+		verbose:                   verbose,
+		telemetryBackoff:          defaultTelemetryBackoff,
+		telemetryFailureThreshold: defaultTelemetryFailureThreshold,
+		nowFn:                     time.Now,
 	}
+}
+
+func (s *Service) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
 }
 
 // SetInterval sets the update loop frequency
@@ -85,18 +109,43 @@ func (s *Service) updateLightbar() error {
 		return fmt.Errorf("failed to get CPU usage: %w", err)
 	}
 
-	gpu, npu, err := s.monitor.GetGpuAndNpuUsage()
-	if err != nil {
-		errStr := err.Error()
-		if errStr != s.lastTelemetryErr {
-			log.Printf("Warning: GPU/NPU telemetry unavailable (%v); continuing with CPU/RAM metrics", err)
-			s.lastTelemetryErr = errStr
+	var gpu, npu uint16
+	if s.now().Before(s.telemetryBackoffUntil) {
+		// Within the telemetry backoff window after repeated failures;
+		// skip spawning amd-smi and continue with CPU/RAM metrics.
+	} else {
+		gpu, npu, err = s.monitor.GetGpuAndNpuUsage()
+		if err != nil {
+			s.telemetryFailures++
+			errStr := err.Error()
+			threshold := s.telemetryFailureThreshold
+			if threshold <= 0 {
+				threshold = 1
+			}
+			armedBackoff := s.telemetryBackoff > 0 && s.telemetryFailures >= threshold
+			if armedBackoff {
+				s.telemetryBackoffUntil = s.now().Add(s.telemetryBackoff)
+			}
+			if errStr != s.lastTelemetryErr {
+				if armedBackoff {
+					log.Printf("Warning: GPU/NPU telemetry unavailable (%v); continuing with CPU/RAM metrics, retrying in %v", err, s.telemetryBackoff)
+				} else {
+					log.Printf("Warning: GPU/NPU telemetry unavailable (%v); continuing with CPU/RAM metrics", err)
+				}
+				s.lastTelemetryErr = errStr
+			} else if armedBackoff && s.telemetryFailures == threshold {
+				log.Printf("Warning: GPU/NPU telemetry failed %d consecutive times (%v); backing off retries for %v", s.telemetryFailures, err, s.telemetryBackoff)
+			}
+			gpu = 0
+			npu = 0
+		} else {
+			if s.lastTelemetryErr != "" {
+				log.Println("GPU/NPU telemetry restored")
+				s.lastTelemetryErr = ""
+			}
+			s.telemetryFailures = 0
+			s.telemetryBackoffUntil = time.Time{}
 		}
-		gpu = 0
-		npu = 0
-	} else if s.lastTelemetryErr != "" {
-		log.Println("GPU/NPU telemetry restored")
-		s.lastTelemetryErr = ""
 	}
 
 	ram, err := s.monitor.GetRAMUsage()

@@ -11,7 +11,7 @@ Version 1.0.0 was developed heavily with the help of AI running on the Halo dev 
   - **Blue**: Intensity driven by NPU usage.
 - **Dynamic Brightness**: Automatically adjusts brightness based on overall system load (RAM and average CPU/GPU/NPU usage).
 - **Comprehensive CLI**: Provides manual control, live status monitoring (watch mode), and headless background service operation.
-- **Hardware Integration**: Directly controls the lightbar via Linux sysfs (`/sys/class/leds/amd_halo:multicolor:status/`) and gathers NPU telemetry via ROCm `amd-smi`.
+- **Hardware Integration**: Directly controls the lightbar via Linux sysfs (`/sys/class/leds/amd_halo:multicolor:status/`) and gathers NPU telemetry via ROCm `amd-smi`. If `amd-smi` fails repeatedly (3 consecutive failures), the service degrades to CPU/RAM metrics and backs off telemetry retries for 5 minutes before retrying.
 
 ---
 
@@ -166,7 +166,6 @@ For persistent operation on your AMD Halo box across reboots:
 Planned efficiency improvements, focused on service mode:
 
 - **Throttle GPU/NPU polling**: The service spawns `amd-smi` once per tick. GPU/NPU utilization changes slowly, so poll at a lower cadence (e.g. every 3-5s) and reuse the last known values in between, per the approximate-accuracy design goal.
-- **Telemetry failure backoff**: If `amd-smi` fails repeatedly (e.g. ROCm missing or broken), stop retrying every tick and back off for a fixed period instead of spawning a failing process each cycle.
 - **CPU sampling lock**: In the rare CPU-counter-reset fallback, the monitor sleeps 100ms while holding its mutex; the sleep should be moved outside the lock.
 - **Trimmer /proc reads**: `/proc/stat` is read in full though only the first line is parsed; read just what is needed.
 
