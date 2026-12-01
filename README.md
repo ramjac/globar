@@ -159,14 +159,6 @@ For persistent operation on your AMD Halo box across reboots:
 
 ---
 
-## Future Work
-
-Planned efficiency improvements, focused on service mode:
-
-- **Trimmer /proc reads**: `/proc/stat` is read in full though only the first line is parsed; read just what is needed.
-
----
-
 ## Acknowledgments
 - Thanks to AMD for releasing the [light bar driver](https://lore.kernel.org/platform-driver-x86/20260427022546.1407923-1-superm1@kernel.org/).
 - Credit to [xdna-top](https://github.com/boxwrench/xdna-top) for figuring out how to monitor resource usage.

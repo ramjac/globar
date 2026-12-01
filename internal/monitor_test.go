@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -504,5 +505,102 @@ func TestMonitor_GetCPUUsage_ConcurrentFallbackDoesNotRegress(t *testing.T) {
 	defer m.mu.Unlock()
 	if m.lastCPU.total != 300 {
 		t.Errorf("expected lastCPU.total to remain 300, got %d", m.lastCPU.total)
+	}
+}
+
+func TestReadCPUStatsFromPath(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Realistic multi-KB /proc/stat fixture larger than procStatReadSize (256 bytes)
+	var b strings.Builder
+	b.WriteString("cpu  100 20 80 800 50 0 0 0 0 0\n")
+	for i := 0; i < 32; i++ {
+		fmt.Fprintf(&b, "cpu%d 10 2 8 80 5 0 0 0 0 0\n", i)
+	}
+	b.WriteString("intr " + strings.Repeat("0 ", 200) + "\n")
+
+	if b.Len() <= procStatReadSize {
+		t.Fatalf("expected test fixture larger than %d bytes, got %d", procStatReadSize, b.Len())
+	}
+
+	validPath := filepath.Join(tmpDir, "stat")
+	if err := os.WriteFile(validPath, []byte(b.String()), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	stats, err := readCPUStatsFromPath(validPath)
+	if err != nil {
+		t.Fatalf("readCPUStatsFromPath() failed: %v", err)
+	}
+	if stats.total != 1050 || stats.idle != 850 {
+		t.Errorf("readCPUStatsFromPath() = %+v, want {idle:850 total:1050}", stats)
+	}
+
+	// Only the first line should be inspected; a "cpu " line on line 2 must fail
+	secondLinePath := filepath.Join(tmpDir, "stat_second_line")
+	secondLineData := "cpu0 50 10 40 400 0 0 0 0 0 0\ncpu  100 20 80 800 0 0 0 0 0 0\n"
+	if err := os.WriteFile(secondLinePath, []byte(secondLineData), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if _, err := readCPUStatsFromPath(secondLinePath); err == nil {
+		t.Error("expected error when cpu aggregate line is not on the first line, got nil")
+	}
+
+	// Empty file must fail
+	emptyPath := filepath.Join(tmpDir, "stat_empty")
+	if err := os.WriteFile(emptyPath, nil, 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if _, err := readCPUStatsFromPath(emptyPath); err == nil {
+		t.Error("expected error for empty stat file, got nil")
+	}
+
+	// Non-existent path must fail
+	if _, err := readCPUStatsFromPath(filepath.Join(tmpDir, "missing")); err == nil {
+		t.Error("expected error for missing stat file, got nil")
+	}
+}
+
+func TestReadMemStatsFromPath(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Realistic /proc/meminfo fixture larger than procMeminfoReadSize (512 bytes)
+	var b strings.Builder
+	b.WriteString("MemTotal:       32782112 kB\n")
+	b.WriteString("MemFree:        12761556 kB\n")
+	b.WriteString("MemAvailable:   25259788 kB\n")
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&b, "ExtraField%02d:     123456 kB\n", i)
+	}
+
+	if b.Len() <= procMeminfoReadSize {
+		t.Fatalf("expected test fixture larger than %d bytes, got %d", procMeminfoReadSize, b.Len())
+	}
+
+	validPath := filepath.Join(tmpDir, "meminfo")
+	if err := os.WriteFile(validPath, []byte(b.String()), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	stats, err := readMemStatsFromPath(validPath)
+	if err != nil {
+		t.Fatalf("readMemStatsFromPath() failed: %v", err)
+	}
+	if stats.total != 32782112 || stats.available != 25259788 {
+		t.Errorf("readMemStatsFromPath() = %+v, want {total:32782112 available:25259788}", stats)
+	}
+
+	// Missing MemTotal must fail
+	missingTotalPath := filepath.Join(tmpDir, "meminfo_no_total")
+	if err := os.WriteFile(missingTotalPath, []byte("MemFree: 1000 kB\nMemAvailable: 500 kB\n"), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if _, err := readMemStatsFromPath(missingTotalPath); err == nil {
+		t.Error("expected error when MemTotal is missing, got nil")
+	}
+
+	// Non-existent path must fail
+	if _, err := readMemStatsFromPath(filepath.Join(tmpDir, "missing")); err == nil {
+		t.Error("expected error for missing meminfo file, got nil")
 	}
 }

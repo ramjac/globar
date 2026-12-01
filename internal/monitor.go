@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,16 @@ import (
 )
 
 const (
+	defaultProcStatPath    = "/proc/stat"
+	defaultProcMeminfoPath = "/proc/meminfo"
+
+	// Aggregate "cpu  " line in /proc/stat is ~52 bytes typical and at most
+	// 215 bytes ("cpu  " + 10 * 20-digit uint64 fields + spaces + "\n").
+	procStatReadSize = 256
+
+	// MemTotal and MemAvailable appear in the first 3 lines (~84 bytes) of /proc/meminfo.
+	procMeminfoReadSize = 512
+
 	defaultGpuMetricsGlob = "/sys/class/drm/card*/device/gpu_metrics"
 
 	// struct metrics_table_header (4 bytes):
@@ -97,13 +108,35 @@ func parseMemStats(data []byte) (memStats, error) {
 	return stats, nil
 }
 
-// getMemStats reads /proc/meminfo and returns total and available memory in kB
-func getMemStats() (memStats, error) {
-	data, err := os.ReadFile("/proc/meminfo")
+// readFilePrefix reads up to len(buf) bytes from the start of path without
+// stat'ing or reading the remainder of the file.
+func readFilePrefix(path string, buf []byte) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	n, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+// readMemStatsFromPath reads the prefix of a meminfo file and returns total and available memory in kB
+func readMemStatsFromPath(path string) (memStats, error) {
+	var buf [procMeminfoReadSize]byte
+	data, err := readFilePrefix(path, buf[:])
 	if err != nil {
 		return memStats{}, err
 	}
 	return parseMemStats(data)
+}
+
+// getMemStats reads the top of /proc/meminfo and returns total and available memory in kB
+func getMemStats() (memStats, error) {
+	return readMemStatsFromPath(defaultProcMeminfoPath)
 }
 
 // GetRAMUsage calculates the RAM usage percentage
@@ -164,13 +197,22 @@ func parseCPUStats(data []byte) (cpuStats, error) {
 	return cpuStats{}, fmt.Errorf("cpu stats not found in /proc/stat")
 }
 
-// getCPUStats reads /proc/stat and returns idle and total time
-func getCPUStats() (cpuStats, error) {
-	data, err := os.ReadFile("/proc/stat")
+// readCPUStatsFromPath reads the first line of a stat file and returns idle and total time
+func readCPUStatsFromPath(path string) (cpuStats, error) {
+	var buf [procStatReadSize]byte
+	data, err := readFilePrefix(path, buf[:])
 	if err != nil {
 		return cpuStats{}, err
 	}
+	if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+		data = data[:idx]
+	}
 	return parseCPUStats(data)
+}
+
+// getCPUStats reads the first line of /proc/stat and returns idle and total time
+func getCPUStats() (cpuStats, error) {
+	return readCPUStatsFromPath(defaultProcStatPath)
 }
 
 // calculateCPUDelta computes the CPU utilization percentage between two samples
