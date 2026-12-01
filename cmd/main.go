@@ -31,7 +31,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lightbar 
 
 	watch := fs.Bool("w", false, "Watch mode: keep running and updating usage values periodically")
 	runService := fs.Bool("s", false, "Run as a background service")
-	verbose := fs.Bool("v", false, "Enable verbose logging")
+	verbose := fs.Bool("v", false, "Enable verbose logging (service mode)")
 	version := fs.Bool("version", false, "Print version information and exit")
 	interval := fs.Duration("interval", 1*time.Second, "Update interval for watch and service modes (e.g. 1s, 500ms)")
 	red := fs.Int("r", -1, "Set Red intensity (0-100)")

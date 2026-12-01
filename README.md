@@ -1,30 +1,28 @@
 # Globar
 
-Globar is a lightweight service and CLI tool designed to dynamically update the RGB LED lightbar on an AMD Halo Developer Box (Debian 13 / AMD Ryzen 395+) based on real-time system resource usage.
+Globar is a lightweight service and CLI tool designed to dynamically update the RGB LED lightbar on an AMD Halo Developer Box (Debian 13 / AMD Ryzen AI Max+ 395) based on real-time system resource usage.
 
 Version 1.0.0 was developed heavily with the help of AI running on the Halo dev box itself!
 
-### Features
+## Features
 - **Dynamic Color Mapping**:
   - **Red**: Intensity driven by GPU usage.
   - **Green**: Intensity driven by CPU usage.
   - **Blue**: Intensity driven by NPU usage.
 - **Dynamic Brightness**: Automatically adjusts brightness based on overall system load (RAM and average CPU/GPU/NPU usage).
 - **Comprehensive CLI**: Provides manual control, live status monitoring (watch mode), and headless background service operation.
-- **Hardware Integration**: Directly controls the lightbar via Linux sysfs (`/sys/class/leds/amd_halo:multicolor:status/`) and gathers NPU telemetry via ROCm `amd-smi`.
+- **Hardware Integration**: Directly controls the lightbar via Linux sysfs (`/sys/class/leds/amd_halo:multicolor:status/`) and reads GPU/NPU telemetry directly from the kernel's AMDGPU sysfs interface (`/sys/class/drm/card*/device/gpu_metrics`). If GPU/NPU telemetry fails repeatedly (3 consecutive failures), the service degrades to CPU/RAM metrics and backs off telemetry retries for 5 minutes before retrying.
 
 ---
 
 ## Prerequisites & Permissions
 
 1. **Hardware & OS**: Designed for the AMD Ryzen Halo Linux Developer Box running linux.
-2. **Permissions**: Reading `amd-smi` and controlling the lightbar requires the user running the tool to belong to the `render` and `halo-lp` groups:
+2. **Permissions**: Controlling the lightbar requires the user running the tool to belong to the `halo-lp` group (`/sys/class/drm/card*/device/gpu_metrics` is world-readable):
    ```bash
    sudo usermod -aG halo-lp $USER
-   sudo usermod -aG render $USER
    ```
    *Log out and log back in (or reboot) for group membership to take effect.*
-3. **NPU Telemetry**: Ensure `amd-smi` is available at `/opt/rocm/bin/amd-smi` for NPU monitoring.
 
 ---
 
@@ -79,6 +77,10 @@ sudo mv globar /usr/local/bin/
 
 Run `globar` with the desired mode or options:
 
+- **Status (default)**: With no flags, print a one-shot snapshot of CPU, GPU, NPU, RAM, and lightbar status, then exit:
+  ```bash
+  globar
+  ```
 - **Manual Control**: Set specific color intensities and brightness directly:
   ```bash
   globar -r 20 -g 90 -b 10 -brightness 90
@@ -95,7 +97,7 @@ Run `globar` with the desired mode or options:
   ```bash
   globar -w -interval 500ms
   ```
-- **Verbose Logging (`-v`)**: Enable detailed logs with service or watch mode:
+- **Verbose Logging (`-v`)**: Enable detailed logs in service mode (one log line each time the lightbar values actually change):
   ```bash
   globar -s -v
   ```
@@ -128,7 +130,6 @@ For persistent operation on your AMD Halo box across reboots:
    [Unit]
    Description=Globar Light Bar Service
    Documentation=https://github.com/ramjac/globar
-   After=network.target
 
    [Service]
    User=<your_username>
