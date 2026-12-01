@@ -34,3 +34,6 @@ The lightbar is controlled via the following sysfs paths:
 - Base Path: `/sys/class/leds/amd_halo:multicolor:status/`
 - Brightness: `brightness`
 - Multi-intensity: `multi_intensity` (format: `R G B`)
+
+GPU and NPU utilization telemetry is read from the AMDGPU kernel sysfs interface:
+- Metrics Table: `/sys/class/drm/card*/device/gpu_metrics` (`gpu_metrics_v3_0` binary table)

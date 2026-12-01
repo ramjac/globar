@@ -80,7 +80,7 @@ jobs:
           go-version-file: 'go.mod'
           cache: true
 
-      # Unit tests use simulated sysfs directories and mocked amd-smi calls,
+      # Unit tests use simulated sysfs and /proc fixtures,
       # allowing full test execution without requiring physical AMD Halo hardware.
       - name: Run unit tests
         run: go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
