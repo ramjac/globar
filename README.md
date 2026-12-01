@@ -11,20 +11,18 @@ Version 1.0.0 was developed heavily with the help of AI running on the Halo dev 
   - **Blue**: Intensity driven by NPU usage.
 - **Dynamic Brightness**: Automatically adjusts brightness based on overall system load (RAM and average CPU/GPU/NPU usage).
 - **Comprehensive CLI**: Provides manual control, live status monitoring (watch mode), and headless background service operation.
-- **Hardware Integration**: Directly controls the lightbar via Linux sysfs (`/sys/class/leds/amd_halo:multicolor:status/`) and gathers NPU telemetry via ROCm `amd-smi`. If `amd-smi` fails repeatedly (3 consecutive failures), the service degrades to CPU/RAM metrics and backs off telemetry retries for 5 minutes before retrying.
+- **Hardware Integration**: Directly controls the lightbar via Linux sysfs (`/sys/class/leds/amd_halo:multicolor:status/`) and reads GPU/NPU telemetry directly from the kernel's AMDGPU sysfs interface (`/sys/class/drm/card*/device/gpu_metrics`). If GPU/NPU telemetry fails repeatedly (3 consecutive failures), the service degrades to CPU/RAM metrics and backs off telemetry retries for 5 minutes before retrying.
 
 ---
 
 ## Prerequisites & Permissions
 
 1. **Hardware & OS**: Designed for the AMD Ryzen Halo Linux Developer Box running linux.
-2. **Permissions**: Reading `amd-smi` and controlling the lightbar requires the user running the tool to belong to the `render` and `halo-lp` groups:
+2. **Permissions**: Controlling the lightbar requires the user running the tool to belong to the `halo-lp` group (`/sys/class/drm/card*/device/gpu_metrics` is world-readable):
    ```bash
    sudo usermod -aG halo-lp $USER
-   sudo usermod -aG render $USER
    ```
    *Log out and log back in (or reboot) for group membership to take effect.*
-3. **NPU Telemetry**: Ensure `amd-smi` is available at `/opt/rocm/bin/amd-smi` for NPU monitoring.
 
 ---
 
@@ -165,7 +163,6 @@ For persistent operation on your AMD Halo box across reboots:
 
 Planned efficiency improvements, focused on service mode:
 
-- **Throttle GPU/NPU polling**: The service spawns `amd-smi` once per tick. GPU/NPU utilization changes slowly, so poll at a lower cadence (e.g. every 3-5s) and reuse the last known values in between, per the approximate-accuracy design goal.
 - **Trimmer /proc reads**: `/proc/stat` is read in full though only the first line is parsed; read just what is needed.
 
 ---

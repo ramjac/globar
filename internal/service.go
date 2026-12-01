@@ -9,7 +9,7 @@ import (
 
 const (
 	// defaultTelemetryBackoff is how long the service waits after repeated
-	// GPU/NPU telemetry failures before spawning amd-smi again.
+	// GPU/NPU telemetry failures before reading GPU/NPU telemetry from sysfs again.
 	defaultTelemetryBackoff = 5 * time.Minute
 	// defaultTelemetryFailureThreshold is the number of consecutive GPU/NPU
 	// telemetry failures required before arming the backoff window.
@@ -112,7 +112,7 @@ func (s *Service) updateLightbar() error {
 	var gpu, npu uint16
 	if s.now().Before(s.telemetryBackoffUntil) {
 		// Within the telemetry backoff window after repeated failures;
-		// skip spawning amd-smi and continue with CPU/RAM metrics.
+		// skip reading GPU/NPU telemetry from sysfs and continue with CPU/RAM metrics.
 	} else {
 		gpu, npu, err = s.monitor.GetGpuAndNpuUsage()
 		if err != nil {

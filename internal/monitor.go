@@ -2,36 +2,42 @@ package internal
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
+	"encoding/binary"
 	"fmt"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// AmdSmiOutput represents the JSON structure from amd-smi metric -u --json
-type AmdSmiOutput struct {
-	GpuData []GpuData `json:"gpu_data"`
-}
+const (
+	defaultGpuMetricsGlob = "/sys/class/drm/card*/device/gpu_metrics"
 
-type GpuData struct {
-	Gpu   int      `json:"gpu"`
-	Usage GpuUsage `json:"usage"`
-}
+	// struct metrics_table_header (4 bytes):
+	//   uint16 structure_size   (offset 0)
+	//   uint8  format_revision  (offset 2) -> 3 for Strix Point / Strix Halo / Gorgon Point APUs
+	//   uint8  content_revision (offset 3) -> 0 for v3_0
+	gpuMetricsV3FormatRevision = 3
 
-type GpuUsage struct {
-	GfxActivity           MetricValue   `json:"gfx_activity"`
-	ApuAverageIpuActivity []MetricValue `json:"apu_average_ipu_activity"`
-}
+	// struct gpu_metrics_v3_0 field offsets (all uint16, naturally 2-byte aligned, no padding):
+	//   offset 0..3:   common_header (4 bytes)
+	//   offset 4..5:   temperature_gfx (uint16)
+	//   offset 6..7:   temperature_soc (uint16)
+	//   offset 8..39:  temperature_core[16] (16 * uint16 = 32 bytes)
+	//   offset 40..41: temperature_skin (uint16)
+	//   offset 42..43: average_gfx_activity (uint16, 0-100%)
+	//   offset 44..45: average_vcn_activity (uint16, 0-100%)
+	//   offset 46..61: average_ipu_activity[8] (8 * uint16 = 16 bytes, 0-100% per column)
+	gpuMetricsV3GfxActivityOffset = 42
+	gpuMetricsV3IpuActivityOffset = 46
+	gpuMetricsV3IpuActivityCount  = 8
+	gpuMetricsV3MinSize           = gpuMetricsV3IpuActivityOffset + gpuMetricsV3IpuActivityCount*2 // 62 bytes
 
-type MetricValue struct {
-	Value int    `json:"value"`
-	Unit  string `json:"unit"`
-}
+	// SMU initializes unsupported/unpopulated uint16 metrics fields to 0xFFFF.
+	gpuMetricsUnsupportedValue uint16 = 0xFFFF
+)
 
 // cpuStats stores the values from /proc/stat
 type cpuStats struct {
@@ -207,88 +213,101 @@ func GetCPUUsage() (uint16, error) {
 	return calculateCPUDelta(s1, s2), nil
 }
 
-// findAmdSmiPath determines the binary path for amd-smi using AMD_SMI_PATH, default path, or $PATH lookup
-func findAmdSmiPath() string {
-	if envPath := os.Getenv("AMD_SMI_PATH"); envPath != "" {
-		return envPath
-	}
-	const defaultPath = "/opt/rocm/bin/amd-smi"
-	if _, err := os.Stat(defaultPath); err == nil {
-		return defaultPath
-	}
-	if path, err := exec.LookPath("amd-smi"); err == nil {
-		return path
-	}
-	return defaultPath
-}
-
-// AmdSmiRunner defines the function signature for querying amd-smi data
-type AmdSmiRunner func(ctx context.Context) (*AmdSmiOutput, error)
-
-// defaultAmdSmiRunner executes the amd-smi CLI command and parses JSON output
-func defaultAmdSmiRunner(ctx context.Context) (*AmdSmiOutput, error) {
-	binPath := findAmdSmiPath()
-	cmd := exec.CommandContext(ctx, binPath, "metric", "-u", "--json")
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("error running amd-smi (%s): %w", binPath, err)
+// parseGpuMetrics parses GPU and average NPU utilization from an AMDGPU sysfs
+// gpu_metrics binary table (struct gpu_metrics_v3_0 for Strix/Gorgon Point APUs).
+func parseGpuMetrics(data []byte) (uint16, uint16, error) {
+	if len(data) < gpuMetricsV3MinSize {
+		return 0, 0, fmt.Errorf("gpu_metrics data too short: got %d bytes, need at least %d", len(data), gpuMetricsV3MinSize)
 	}
 
-	var smiOutput AmdSmiOutput
-	if err := json.Unmarshal(output, &smiOutput); err != nil {
-		return nil, fmt.Errorf("error parsing amd-smi output: %w", err)
+	structSize := binary.LittleEndian.Uint16(data[0:2])
+	formatRev := data[2]
+	contentRev := data[3]
+
+	if formatRev != gpuMetricsV3FormatRevision {
+		return 0, 0, fmt.Errorf("unsupported gpu_metrics format revision %d.%d (expected %d.x)", formatRev, contentRev, gpuMetricsV3FormatRevision)
+	}
+	if int(structSize) < gpuMetricsV3MinSize {
+		return 0, 0, fmt.Errorf("gpu_metrics structure_size %d too small (need at least %d)", structSize, gpuMetricsV3MinSize)
 	}
 
-	return &smiOutput, nil
-}
-
-// parseAmdSmiOutput extracts GPU and average NPU utilization from AmdSmiOutput
-func parseAmdSmiOutput(smiOutput *AmdSmiOutput) (uint16, uint16, error) {
-	if smiOutput == nil || len(smiOutput.GpuData) == 0 {
-		return 0, 0, fmt.Errorf("no GPU data found in amd-smi output")
+	rawGfx := binary.LittleEndian.Uint16(data[gpuMetricsV3GfxActivityOffset : gpuMetricsV3GfxActivityOffset+2])
+	var gpuUsage uint16
+	if rawGfx != gpuMetricsUnsupportedValue {
+		if rawGfx > 100 {
+			rawGfx = 100
+		}
+		gpuUsage = rawGfx
 	}
 
-	// Get GPU usage from gfx_activity
-	gpuVal := smiOutput.GpuData[0].Usage.GfxActivity.Value
-	if gpuVal < 0 {
-		gpuVal = 0
-	}
-	if gpuVal > 100 {
-		gpuVal = 100
-	}
-	gpuUsage := uint16(gpuVal)
-
-	// Get NPU usage from apu_average_ipu_activity
 	var sum uint16
-	for _, activity := range smiOutput.GpuData[0].Usage.ApuAverageIpuActivity {
-		val := activity.Value
-		if val < 0 {
-			val = 0
+	var validCount uint16
+	for i := 0; i < gpuMetricsV3IpuActivityCount; i++ {
+		offset := gpuMetricsV3IpuActivityOffset + i*2
+		val := binary.LittleEndian.Uint16(data[offset : offset+2])
+		if val == gpuMetricsUnsupportedValue {
+			continue
 		}
 		if val > 100 {
 			val = 100
 		}
-		sum += uint16(val)
+		sum += val
+		validCount++
 	}
+
 	var npuUsage uint16
-	if count := len(smiOutput.GpuData[0].Usage.ApuAverageIpuActivity); count > 0 {
-		npuUsage = sum / uint16(count)
+	if validCount > 0 {
+		npuUsage = sum / validCount
 	}
 
 	return gpuUsage, npuUsage, nil
 }
 
-// GetGpuAndNpuUsage gets both GPU and NPU utilization using amd-smi
-func GetGpuAndNpuUsage() (uint16, uint16, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-	defer cancel()
-
-	smiOutput, err := defaultAmdSmiRunner(ctx)
-	if err != nil {
-		return 0, 0, err
+// readAndParseGpuMetricsFromGlob discovers and parses a v3.x gpu_metrics sysfs file,
+// honoring GPU_METRICS_PATH if set. Returns the parsed GPU/NPU usage and resolved path.
+func readAndParseGpuMetricsFromGlob(globPattern string) (uint16, uint16, string, error) {
+	if envPath := os.Getenv("GPU_METRICS_PATH"); envPath != "" {
+		data, err := os.ReadFile(envPath)
+		if err != nil {
+			return 0, 0, "", fmt.Errorf("error reading gpu_metrics (%s): %w", envPath, err)
+		}
+		gpu, npu, err := parseGpuMetrics(data)
+		if err != nil {
+			return 0, 0, "", fmt.Errorf("error parsing gpu_metrics (%s): %w", envPath, err)
+		}
+		return gpu, npu, envPath, nil
 	}
 
-	return parseAmdSmiOutput(smiOutput)
+	matches, err := filepath.Glob(globPattern)
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("error searching for gpu_metrics: %w", err)
+	}
+	if len(matches) == 0 {
+		return 0, 0, "", fmt.Errorf("no gpu_metrics files found matching %s", globPattern)
+	}
+
+	var lastErr error
+	for _, path := range matches {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		gpu, npu, err := parseGpuMetrics(data)
+		if err != nil {
+			lastErr = fmt.Errorf("%s: %w", path, err)
+			continue
+		}
+		return gpu, npu, path, nil
+	}
+
+	return 0, 0, "", fmt.Errorf("no valid v3.x gpu_metrics found: %w", lastErr)
+}
+
+// GetGpuAndNpuUsage gets both GPU and NPU utilization from sysfs gpu_metrics
+func GetGpuAndNpuUsage() (uint16, uint16, error) {
+	gpu, npu, _, err := readAndParseGpuMetricsFromGlob(defaultGpuMetricsGlob)
+	return gpu, npu, err
 }
 
 // MonitorInterface defines the methods available for monitoring system resources
@@ -300,20 +319,22 @@ type MonitorInterface interface {
 
 // Monitor handles interacting with system resource monitoring
 type Monitor struct {
-	mu           sync.Mutex
-	lastCPU      cpuStats
-	hasLastCPU   bool
-	amdSmiRunner AmdSmiRunner
-	cpuStatsFn   func() (cpuStats, error)
-	sleepFn      func(time.Duration)
+	mu             sync.Mutex
+	lastCPU        cpuStats
+	hasLastCPU     bool
+	gpuMetricsFn   func() ([]byte, error)
+	gpuMetricsGlob string
+	gpuMetricsPath string
+	cpuStatsFn     func() (cpuStats, error)
+	sleepFn        func(time.Duration)
 }
 
 // NewMonitor creates a new Monitor instance and captures baseline CPU stats
 func NewMonitor() *Monitor {
 	m := &Monitor{
-		amdSmiRunner: defaultAmdSmiRunner,
-		cpuStatsFn:   getCPUStats,
-		sleepFn:      time.Sleep,
+		gpuMetricsGlob: defaultGpuMetricsGlob,
+		cpuStatsFn:     getCPUStats,
+		sleepFn:        time.Sleep,
 	}
 	if stats, err := m.readCPUStats(); err == nil {
 		m.lastCPU = stats
@@ -335,20 +356,6 @@ func (m *Monitor) sleep(d time.Duration) {
 		return
 	}
 	time.Sleep(d)
-}
-
-// NewMonitorWithRunner creates a new Monitor instance with an injected AmdSmiRunner
-func NewMonitorWithRunner(runner AmdSmiRunner) *Monitor {
-	m := NewMonitor()
-	m.amdSmiRunner = runner
-	return m
-}
-
-// SetAmdSmiRunner injects a custom AmdSmiRunner for thread-safe testing
-func (m *Monitor) SetAmdSmiRunner(runner AmdSmiRunner) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.amdSmiRunner = runner
 }
 
 // GetCPUUsage calculates the CPU usage percentage since the previous tick without sleeping
@@ -394,25 +401,51 @@ func (m *Monitor) GetCPUUsage() (uint16, error) {
 	return usage, nil
 }
 
-// GetGpuAndNpuUsage gets the GPU and NPU utilization using amd-smi
+// GetGpuAndNpuUsage gets the GPU and NPU utilization from sysfs gpu_metrics
 func (m *Monitor) GetGpuAndNpuUsage() (uint16, uint16, error) {
 	m.mu.Lock()
-	runner := m.amdSmiRunner
+	fn := m.gpuMetricsFn
+	cachedPath := m.gpuMetricsPath
+	glob := m.gpuMetricsGlob
 	m.mu.Unlock()
 
-	if runner == nil {
-		runner = defaultAmdSmiRunner
+	if fn != nil {
+		data, err := fn()
+		if err != nil {
+			return 0, 0, err
+		}
+		return parseGpuMetrics(data)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
-	defer cancel()
+	if glob == "" {
+		glob = defaultGpuMetricsGlob
+	}
 
-	smiOutput, err := runner(ctx)
+	if os.Getenv("GPU_METRICS_PATH") == "" && cachedPath != "" {
+		if data, err := os.ReadFile(cachedPath); err == nil {
+			if gpu, npu, err := parseGpuMetrics(data); err == nil {
+				return gpu, npu, nil
+			}
+		}
+		m.mu.Lock()
+		if m.gpuMetricsPath == cachedPath {
+			m.gpuMetricsPath = ""
+		}
+		m.mu.Unlock()
+	}
+
+	gpu, npu, resolvedPath, err := readAndParseGpuMetricsFromGlob(glob)
 	if err != nil {
 		return 0, 0, err
 	}
 
-	return parseAmdSmiOutput(smiOutput)
+	if os.Getenv("GPU_METRICS_PATH") == "" {
+		m.mu.Lock()
+		m.gpuMetricsPath = resolvedPath
+		m.mu.Unlock()
+	}
+
+	return gpu, npu, nil
 }
 
 // GetRAMUsage calculates the RAM usage percentage

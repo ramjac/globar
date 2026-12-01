@@ -1,13 +1,32 @@
 package internal
 
 import (
-	"context"
+	"encoding/binary"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func buildGpuMetricsV3(structSize uint16, formatRev, contentRev uint8, gfx uint16, ipu [8]uint16) []byte {
+	bufLen := int(structSize)
+	if bufLen < gpuMetricsV3MinSize {
+		bufLen = gpuMetricsV3MinSize
+	}
+	buf := make([]byte, bufLen)
+	binary.LittleEndian.PutUint16(buf[0:2], structSize)
+	buf[2] = formatRev
+	buf[3] = contentRev
+	binary.LittleEndian.PutUint16(buf[gpuMetricsV3GfxActivityOffset:gpuMetricsV3GfxActivityOffset+2], gfx)
+	for i, v := range ipu {
+		offset := gpuMetricsV3IpuActivityOffset + i*2
+		binary.LittleEndian.PutUint16(buf[offset:offset+2], v)
+	}
+	return buf
+}
 
 func TestGetRAMUsage(t *testing.T) {
 	// This test might fail in environments without /proc/meminfo
@@ -33,109 +52,68 @@ func TestGetCPUUsage(t *testing.T) {
 	}
 }
 
-func TestGetGpuAndNpuUsage(t *testing.T) {
+func TestParseGpuMetrics(t *testing.T) {
 	tests := []struct {
-		name       string
-		mockOutput *AmdSmiOutput
-		mockErr    error
-		wantGpu    uint16
-		wantNpu    uint16
-		wantErr    bool
+		name    string
+		data    []byte
+		wantGpu uint16
+		wantNpu uint16
+		wantErr bool
 	}{
 		{
-			name: "success",
-			mockOutput: &AmdSmiOutput{
-				GpuData: []GpuData{
-					{
-						Gpu: 0,
-						Usage: GpuUsage{
-							GfxActivity: MetricValue{Value: 50, Unit: "%"},
-							ApuAverageIpuActivity: []MetricValue{
-								{Value: 30, Unit: "%"},
-								{Value: 40, Unit: "%"},
-							},
-						},
-					},
-				},
-			},
-			mockErr: nil,
+			name:    "valid v3.0 data",
+			data:    buildGpuMetricsV3(120, 3, 0, 50, [8]uint16{30, 40, 30, 40, 30, 40, 30, 40}),
 			wantGpu: 50,
-			wantNpu: 35, // (30 + 40) / 2
-			wantErr: false,
+			wantNpu: 35,
 		},
 		{
-			name:       "getAmdSmiData error",
-			mockOutput: nil,
-			mockErr:    fmt.Errorf("failed to run amd-smi"),
-			wantGpu:    0,
-			wantNpu:    0,
-			wantErr:    true,
+			name:    "partial 0xFFFF sentinel columns in ipu",
+			data:    buildGpuMetricsV3(120, 3, 0, 42, [8]uint16{30, 40, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}),
+			wantGpu: 42,
+			wantNpu: 35,
 		},
 		{
-			name: "no GPU data",
-			mockOutput: &AmdSmiOutput{
-				GpuData: nil,
-			},
-			mockErr: nil,
+			name:    "all 0xFFFF in gfx and ipu",
+			data:    buildGpuMetricsV3(120, 3, 0, 0xFFFF, [8]uint16{0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}),
 			wantGpu: 0,
 			wantNpu: 0,
+		},
+		{
+			name:    "values > 100 clamped to 100",
+			data:    buildGpuMetricsV3(120, 3, 0, 150, [8]uint16{120, 200, 100, 100, 100, 100, 100, 100}),
+			wantGpu: 100,
+			wantNpu: 100,
+		},
+		{
+			name:    "unsupported format revision",
+			data:    buildGpuMetricsV3(120, 1, 3, 50, [8]uint16{}),
+			wantErr: true,
+		},
+		{
+			name:    "data buffer shorter than 62 bytes",
+			data:    make([]byte, 61),
+			wantErr: true,
+		},
+		{
+			name:    "header structure_size smaller than 62",
+			data:    buildGpuMetricsV3(60, 3, 0, 50, [8]uint16{}),
 			wantErr: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := NewMonitorWithRunner(func(ctx context.Context) (*AmdSmiOutput, error) {
-				return tt.mockOutput, tt.mockErr
-			})
-
-			gpu, npu, err := m.GetGpuAndNpuUsage()
+			gpu, npu, err := parseGpuMetrics(tt.data)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("GetGpuAndNpuUsage() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("parseGpuMetrics() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
 				return
 			}
-			if gpu != tt.wantGpu {
-				t.Errorf("GetGpuAndNpuUsage() gpu = %v, want %v", gpu, tt.wantGpu)
-			}
-			if npu != tt.wantNpu {
-				t.Errorf("GetGpuAndNpuUsage() npu = %v, want %v", npu, tt.wantNpu)
+			if gpu != tt.wantGpu || npu != tt.wantNpu {
+				t.Errorf("parseGpuMetrics() = (%d, %d), want (%d, %d)", gpu, npu, tt.wantGpu, tt.wantNpu)
 			}
 		})
-	}
-}
-
-func TestParseAmdSmiOutput_EdgeCases(t *testing.T) {
-	// Nil output
-	if _, _, err := parseAmdSmiOutput(nil); err == nil {
-		t.Error("Expected error for nil output, got nil")
-	}
-
-	// Empty GPU data
-	if _, _, err := parseAmdSmiOutput(&AmdSmiOutput{GpuData: nil}); err == nil {
-		t.Error("Expected error for empty GpuData, got nil")
-	}
-
-	// Values out of 0-100 range clamped, empty IPU activity defaults to 0
-	out := &AmdSmiOutput{
-		GpuData: []GpuData{
-			{
-				Gpu: 0,
-				Usage: GpuUsage{
-					GfxActivity:           MetricValue{Value: 150, Unit: "%"},
-					ApuAverageIpuActivity: nil,
-				},
-			},
-		},
-	}
-	gpu, npu, err := parseAmdSmiOutput(out)
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	if gpu != 100 {
-		t.Errorf("Expected clamped GPU usage 100, got %d", gpu)
-	}
-	if npu != 0 {
-		t.Errorf("Expected NPU usage 0 for empty activity, got %d", npu)
 	}
 }
 
@@ -250,47 +228,93 @@ func TestMonitor_Methods(t *testing.T) {
 	}
 }
 
-func TestFindAmdSmiPath(t *testing.T) {
-	// Test AMD_SMI_PATH environment variable override
-	t.Setenv("AMD_SMI_PATH", "/custom/path/to/amd-smi")
-	if path := findAmdSmiPath(); path != "/custom/path/to/amd-smi" {
-		t.Errorf("Expected /custom/path/to/amd-smi, got %s", path)
+func TestMonitor_GetGpuAndNpuUsage_SysfsDiscoveryAndCaching(t *testing.T) {
+	t.Setenv("GPU_METRICS_PATH", "")
+	tmpDir := t.TempDir()
+
+	card0Dir := filepath.Join(tmpDir, "card0", "device")
+	card1Dir := filepath.Join(tmpDir, "card1", "device")
+	if err := os.MkdirAll(card0Dir, 0755); err != nil {
+		t.Fatalf("MkdirAll card0 failed: %v", err)
+	}
+	if err := os.MkdirAll(card1Dir, 0755); err != nil {
+		t.Fatalf("MkdirAll card1 failed: %v", err)
 	}
 
-	// Test default / fallback when AMD_SMI_PATH is empty
-	t.Setenv("AMD_SMI_PATH", "")
-	path := findAmdSmiPath()
-	if path == "" {
-		t.Error("Expected non-empty path from findAmdSmiPath()")
-	}
-}
+	card0Path := filepath.Join(card0Dir, "gpu_metrics")
+	card1Path := filepath.Join(card1Dir, "gpu_metrics")
 
-func TestMonitor_SetAmdSmiRunner(t *testing.T) {
+	// card0 exposes v1.3 discrete GPU metrics -> should be skipped
+	if err := os.WriteFile(card0Path, buildGpuMetricsV3(120, 1, 3, 99, [8]uint16{}), 0644); err != nil {
+		t.Fatalf("WriteFile card0 failed: %v", err)
+	}
+	// card1 exposes valid v3.0 APU metrics
+	if err := os.WriteFile(card1Path, buildGpuMetricsV3(120, 3, 0, 45, [8]uint16{20, 40, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}), 0644); err != nil {
+		t.Fatalf("WriteFile card1 failed: %v", err)
+	}
+
 	m := NewMonitor()
-	called := false
-	m.SetAmdSmiRunner(func(ctx context.Context) (*AmdSmiOutput, error) {
-		called = true
-		return &AmdSmiOutput{
-			GpuData: []GpuData{
-				{
-					Gpu: 0,
-					Usage: GpuUsage{
-						GfxActivity: MetricValue{Value: 42, Unit: "%"},
-					},
-				},
-			},
-		}, nil
-	})
+	m.gpuMetricsGlob = filepath.Join(tmpDir, "card*", "device", "gpu_metrics")
 
 	gpu, npu, err := m.GetGpuAndNpuUsage()
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatalf("GetGpuAndNpuUsage() failed: %v", err)
 	}
-	if !called {
-		t.Error("expected custom runner to be invoked")
+	if gpu != 45 || npu != 30 {
+		t.Errorf("got (%d, %d), want (45, 30)", gpu, npu)
 	}
-	if gpu != 42 || npu != 0 {
-		t.Errorf("got gpu=%d npu=%d, want gpu=42 npu=0", gpu, npu)
+	if m.gpuMetricsPath != card1Path {
+		t.Errorf("expected cached gpuMetricsPath %q, got %q", card1Path, m.gpuMetricsPath)
+	}
+
+	// Update card1 and verify cached path returns the updated values
+	if err := os.WriteFile(card1Path, buildGpuMetricsV3(120, 3, 0, 80, [8]uint16{60, 60, 60, 60, 60, 60, 60, 60}), 0644); err != nil {
+		t.Fatalf("WriteFile card1 update failed: %v", err)
+	}
+	gpu, npu, err = m.GetGpuAndNpuUsage()
+	if err != nil {
+		t.Fatalf("GetGpuAndNpuUsage() cached read failed: %v", err)
+	}
+	if gpu != 80 || npu != 60 {
+		t.Errorf("cached read got (%d, %d), want (80, 60)", gpu, npu)
+	}
+
+	// Remove card1 and verify error + cached path cleared
+	if err := os.Remove(card1Path); err != nil {
+		t.Fatalf("Remove card1 failed: %v", err)
+	}
+	if _, _, err := m.GetGpuAndNpuUsage(); err == nil {
+		t.Fatal("expected error after removing card1 gpu_metrics, got nil")
+	}
+	if m.gpuMetricsPath != "" {
+		t.Errorf("expected gpuMetricsPath to be cleared after failure, got %q", m.gpuMetricsPath)
+	}
+}
+
+func TestGetGpuAndNpuUsage_EnvOverride(t *testing.T) {
+	tmpDir := t.TempDir()
+	customPath := filepath.Join(tmpDir, "gpu_metrics")
+	if err := os.WriteFile(customPath, buildGpuMetricsV3(120, 3, 0, 77, [8]uint16{10, 30, 50, 70, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	t.Setenv("GPU_METRICS_PATH", customPath)
+
+	gpu, npu, err := GetGpuAndNpuUsage()
+	if err != nil {
+		t.Fatalf("standalone GetGpuAndNpuUsage() failed: %v", err)
+	}
+	if gpu != 77 || npu != 40 {
+		t.Errorf("standalone GetGpuAndNpuUsage() = (%d, %d), want (77, 40)", gpu, npu)
+	}
+
+	m := NewMonitor()
+	gpu, npu, err = m.GetGpuAndNpuUsage()
+	if err != nil {
+		t.Fatalf("Monitor.GetGpuAndNpuUsage() failed: %v", err)
+	}
+	if gpu != 77 || npu != 40 {
+		t.Errorf("Monitor.GetGpuAndNpuUsage() = (%d, %d), want (77, 40)", gpu, npu)
 	}
 }
 
@@ -337,12 +361,8 @@ func TestMonitor_GetCPUUsage_FallbackDoesNotHoldLock(t *testing.T) {
 			m = &Monitor{
 				hasLastCPU: tt.hasLastCPU,
 				lastCPU:    tt.lastCPU,
-				amdSmiRunner: func(ctx context.Context) (*AmdSmiOutput, error) {
-					return &AmdSmiOutput{
-						GpuData: []GpuData{
-							{Gpu: 0, Usage: GpuUsage{GfxActivity: MetricValue{Value: 25, Unit: "%"}}},
-						},
-					}, nil
+				gpuMetricsFn: func() ([]byte, error) {
+					return buildGpuMetricsV3(62, 3, 0, 25, [8]uint16{}), nil
 				},
 				cpuStatsFn: func() (cpuStats, error) {
 					i := int(idx.Add(1)) - 1

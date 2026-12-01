@@ -312,7 +312,7 @@ func TestService_UpdateLightbar_GpuTelemetryDegradation(t *testing.T) {
 		},
 	}
 
-	gpuErr := fmt.Errorf("amd-smi failed")
+	gpuErr := fmt.Errorf("sysfs gpu_metrics failed")
 	mockMonitor := &MockMonitor{
 		GetCPUUsageFn: func() (uint16, error) { return 60, nil },
 		GetGpuAndNpuUsageFn: func() (uint16, uint16, error) {
@@ -376,7 +376,7 @@ func TestService_UpdateLightbar_TelemetryBackoff(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	var gpuCalls int
 	var gpuCallDuration time.Duration
-	gpuErr := fmt.Errorf("amd-smi failed")
+	gpuErr := fmt.Errorf("sysfs gpu_metrics failed")
 	mockMonitor := &MockMonitor{
 		GetCPUUsageFn: func() (uint16, error) { return 60, nil },
 		GetGpuAndNpuUsageFn: func() (uint16, uint16, error) {
@@ -399,7 +399,7 @@ func TestService_UpdateLightbar_TelemetryBackoff(t *testing.T) {
 			t.Fatalf("Expected updateLightbar to succeed on transient failure %d, got: %v", i, err)
 		}
 		if gpuCalls != i {
-			t.Fatalf("Expected %d amd-smi calls after transient failure %d, got %d", i, i, gpuCalls)
+			t.Fatalf("Expected %d telemetry calls after transient failure %d, got %d", i, i, gpuCalls)
 		}
 		if !service.telemetryBackoffUntil.IsZero() {
 			t.Fatalf("Expected no backoff after %d transient failures", i)
@@ -412,14 +412,14 @@ func TestService_UpdateLightbar_TelemetryBackoff(t *testing.T) {
 		t.Fatalf("Expected updateLightbar to succeed on transient recovery, got: %v", err)
 	}
 	if gpuCalls != 3 {
-		t.Fatalf("Expected 3 amd-smi calls after transient recovery, got %d", gpuCalls)
+		t.Fatalf("Expected 3 telemetry calls after transient recovery, got %d", gpuCalls)
 	}
 	if service.telemetryFailures != 0 {
 		t.Errorf("Expected telemetryFailures to reset to 0 after recovery, got %d", service.telemetryFailures)
 	}
 
 	// 3 consecutive failures arm the 5-minute backoff, measured from after the call returns
-	gpuErr = fmt.Errorf("amd-smi failed")
+	gpuErr = fmt.Errorf("sysfs gpu_metrics failed")
 	gpuCallDuration = 1 * time.Second
 	for i := 1; i <= 3; i++ {
 		if err := service.updateLightbar(); err != nil {
@@ -427,20 +427,20 @@ func TestService_UpdateLightbar_TelemetryBackoff(t *testing.T) {
 		}
 	}
 	if gpuCalls != 6 {
-		t.Fatalf("Expected 6 amd-smi calls after 3 consecutive failures, got %d", gpuCalls)
+		t.Fatalf("Expected 6 telemetry calls after 3 consecutive failures, got %d", gpuCalls)
 	}
 	wantBackoffUntil := now.Add(defaultTelemetryBackoff)
 	if !service.telemetryBackoffUntil.Equal(wantBackoffUntil) {
 		t.Errorf("Expected backoff until %v, got %v", wantBackoffUntil, service.telemetryBackoffUntil)
 	}
 
-	// Update within the backoff window (even 4m59s later): no new amd-smi process is spawned
+	// Update within the backoff window (even 4m59s later): no new telemetry read is performed
 	now = now.Add(defaultTelemetryBackoff - time.Second)
 	if err := service.updateLightbar(); err != nil {
 		t.Fatalf("Expected updateLightbar to succeed during backoff, got: %v", err)
 	}
 	if gpuCalls != 6 {
-		t.Errorf("Expected amd-smi to be skipped during backoff, got %d calls", gpuCalls)
+		t.Errorf("Expected telemetry read to be skipped during backoff, got %d calls", gpuCalls)
 	}
 
 	// Once the backoff elapses, retry; a failure immediately re-arms the 5-minute window
@@ -458,7 +458,7 @@ func TestService_UpdateLightbar_TelemetryBackoff(t *testing.T) {
 		t.Fatalf("Expected updateLightbar to succeed during second backoff, got: %v", err)
 	}
 	if gpuCalls != 7 {
-		t.Errorf("Expected amd-smi to be skipped during second backoff, got %d calls", gpuCalls)
+		t.Errorf("Expected telemetry read to be skipped during second backoff, got %d calls", gpuCalls)
 	}
 
 	// Telemetry recovers after the next backoff elapses
@@ -468,7 +468,7 @@ func TestService_UpdateLightbar_TelemetryBackoff(t *testing.T) {
 		t.Fatalf("Expected updateLightbar to succeed after recovery, got: %v", err)
 	}
 	if gpuCalls != 8 {
-		t.Errorf("Expected amd-smi call after recovery, got %d calls", gpuCalls)
+		t.Errorf("Expected telemetry call after recovery, got %d calls", gpuCalls)
 	}
 	if service.lastTelemetryErr != "" {
 		t.Errorf("Expected telemetry error to be cleared after recovery")
